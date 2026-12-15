@@ -25,7 +25,7 @@ struct PracticeView: View {
             ViewThatFits(in: .horizontal) {
                 ForEach([28.0, 22, 18, 15], id: \.self) { size in
                     TargetLine(target: model.target, characters: characterStatuses, gaps: gapStatuses,
-                               gapUnits: gapUnits, next: model.result == nil ? model.attemptSent.count : nil,
+                               gapUnits: gapUnits, next: next,
                                fontSize: size)
                 }
             }
@@ -36,6 +36,14 @@ struct PracticeView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.vertical, 4)
+    }
+
+    /// The character to send next, underlined. After a wrong attempt that's the first one again
+    /// straight away, with the marking still showing: you can send as soon as you like. After a
+    /// correct one a new target is on its way, so nothing is.
+    private var next: Int? {
+        guard let result = model.result else { return model.attemptSent.count }
+        return result.isCorrect ? nil : 0
     }
 
     // MARK: Statuses: the finished result, or a live position-by-position view while sending.
@@ -85,7 +93,7 @@ struct PracticeView: View {
                         .font(.system(.callout, design: .monospaced).weight(.semibold))
                     Text("· " + problems(result))
                         .foregroundStyle(.red)
-                    Text("· have another go")
+                    Text("· send it again")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -120,7 +128,7 @@ private struct TargetLine: View {
     let characters: [AttemptResult.CharacterStatus?]
     let gaps: [AttemptResult.GapStatus?]
     let gapUnits: [Double?]
-    /// The character to send next (underlined), while an attempt is under way.
+    /// The character to send next (underlined), or nil when a new target is on its way.
     let next: Int?
     var fontSize: CGFloat = 28
 
