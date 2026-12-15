@@ -147,9 +147,6 @@ public final class OscillatorModel {
     /// Mac: holds off App Nap while background keying is on.
     private var activity: NSObjectProtocol?
 
-    /// An attempt that stops short ends after this much silence (20 units, or 12 spacing
-    /// units with Farnsworth if that's longer).
-    private var attemptTimeout: Double { max(20 * timing.unit, 12 * timing.spacingUnit) }
     /// How much history the timing strip keeps.
     private static let stripHistoryUnits = 200.0
 
@@ -396,13 +393,10 @@ public final class OscillatorModel {
             }
             attemptSent = sent
         }
-        // The attempt ends when you pause: after a word gap once you've sent enough characters
-        // (so a stray extra letter at the end counts against this attempt rather than starting
-        // the next), or after a long silence if you stopped short.
+        // The attempt ends when you pause.
         guard !attemptSent.isEmpty, !keyDown, decoder.pending.isEmpty, let lastEnd = decoder.lastEnd else { return }
         let silence = Double(clock - lastEnd) / engine.sampleRate
-        let enough = attemptSent.count >= target.count
-        if silence >= (enough ? Decoder.wordGapUnits * timing.spacingUnit : attemptTimeout) {
+        if silence >= target.endPause(after: attemptSent, timing: timing) {
             finishAttempt(attemptSent)
         }
     }

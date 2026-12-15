@@ -31,9 +31,17 @@ struct PracticeView: View {
             }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .frame(minHeight: 44)
-            summary
-                .font(.callout)
-                .frame(maxWidth: .infinity, alignment: .center)
+            // Always two lines tall, so the card doesn't change height as results come and go.
+            ZStack {
+                VStack(spacing: 2) {
+                    Text("X").font(.system(.callout, design: .monospaced).weight(.semibold))
+                    Text("X")
+                }
+                .hidden()
+                summary
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.vertical, 4)
     }
@@ -86,16 +94,23 @@ struct PracticeView: View {
                     }
                 }
             } else {
-                HStack(spacing: 6) {
-                    Text("Copied as")
-                        .foregroundStyle(.secondary)
-                    Text(model.resultText.isEmpty ? "nothing" : model.resultText)
-                        .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    Text("· " + problems(result))
-                        .foregroundStyle(.red)
-                    Text("· send it again")
-                        .foregroundStyle(.secondary)
+                // Short, because the target's colours already show where each mistake is.
+                VStack(spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Copied as")
+                            .foregroundStyle(.secondary)
+                        Text(model.resultText.isEmpty ? "nothing" : model.resultText)
+                            .font(.system(.callout, design: .monospaced).weight(.semibold))
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(problems(result))
+                            .foregroundStyle(.red)
+                        Text("· send it again")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             }
         } else if model.attemptSent.isEmpty && model.restarted {
             Label("Starting again", systemImage: "arrow.counterclockwise")
@@ -104,20 +119,19 @@ struct PracticeView: View {
             Text("Send when you're ready")
                 .foregroundStyle(.secondary)
         } else {
-            Text("\(model.attemptSent.count) of \(model.target.count)")
+            // Characters that broke up can take the count past the end.
+            Text("\(min(model.attemptSent.count, model.target.count)) of \(model.target.count)")
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
     }
 
+    /// "3 characters and 4 spaces wrong".
     private func problems(_ result: AttemptResult) -> String {
         var parts: [String] = []
-        if result.characterErrors > 0 { parts.append(plural(result.characterErrors, "character error")) }
-        let unwanted = result.gaps.filter { $0 == .unwantedSpace }.count
-        let missing = result.gaps.filter { $0 == .missingSpace }.count
-        if unwanted > 0 { parts.append(plural(unwanted, "unwanted space")) }
-        if missing > 0 { parts.append(plural(missing, "missing space")) }
-        return parts.joined(separator: ", ")
+        if result.characterErrors > 0 { parts.append(plural(result.characterErrors, "character")) }
+        if result.spacingErrors > 0 { parts.append(plural(result.spacingErrors, "space")) }
+        return parts.joined(separator: " and ") + " wrong"
     }
 
     private func plural(_ n: Int, _ word: String) -> String { n == 1 ? "1 \(word)" : "\(n) \(word)s" }

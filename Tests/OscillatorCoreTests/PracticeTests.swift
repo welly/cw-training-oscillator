@@ -321,3 +321,32 @@ private func sent(_ items: [(String, Double?)]) -> [DecodedCharacter] {
         #expect(stats.recentEffectiveWPM(at: MorseTiming(wpm: 30)) == nil)
     }
 }
+
+@Suite struct AttemptEndTests {
+    let timing = MorseTiming(wpm: 20)
+    var wordGap: Double { Decoder.wordGapUnits * timing.spacingUnit }
+
+    private func pause(_ target: String, _ characters: String) -> Double {
+        PracticeTarget(target).endPause(after: sent(characters.map { (String($0), 3) }), timing: timing)
+    }
+
+    @Test func endsAtAWordGapOnceEverythingIsSent() {
+        #expect(pause("TEMP 15C", "TEMP15C") == wordGap)
+    }
+
+    /// M sent as T T makes up the count before the last character is sent.
+    @Test func brokenUpCharactersDontEndItEarly() {
+        let standardWordGap = timing.wordGap
+        #expect(pause("TEMP 15C", "TETTP15") > standardWordGap)
+        #expect(pause("TEMP 15C", "TETTP15C") > standardWordGap)
+    }
+
+    @Test func stoppingShortWaitsLonger() {
+        #expect(pause("TEMP 15C", "TEMP") > timing.wordGap)
+    }
+
+    @Test func farnsworthStretchesThePause() {
+        let slow = MorseTiming(wpm: 25, effectiveWPM: 12)
+        #expect(PracticeTarget("TEMP").endPause(after: sent([("T", nil)]), timing: slow) > slow.wordGap)
+    }
+}

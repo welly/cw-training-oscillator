@@ -48,6 +48,16 @@ public struct PracticeTarget: Equatable, Sendable {
     public var text: String {
         tokens.map { ($0.startsWord ? " " : "") + $0.text }.joined()
     }
+
+    /// How long a silence, in seconds, means the operator has finished an attempt. Once every
+    /// character of the target has been sent it's a word gap, so a stray extra character still
+    /// counts against this attempt. Otherwise it's clearly longer than a word gap: a count of
+    /// characters says nothing, because one that breaks up (M as T T) makes extra ones, and a
+    /// word gap may be just that.
+    public func endPause(after sent: [DecodedCharacter], timing: MorseTiming) -> Double {
+        if sent.map(\.text) == tokens.map(\.text) { return Decoder.wordGapUnits * timing.spacingUnit }
+        return max(20 * timing.unit, 12 * timing.spacingUnit)
+    }
 }
 
 /// How an attempt at a target went, character by character and gap by gap.

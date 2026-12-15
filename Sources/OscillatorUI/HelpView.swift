@@ -53,7 +53,7 @@ public struct HelpView: View {
                 }
                 topic("Send this") {
                     Text("Send the target with the paddle. Characters turn green or red as you go, and the bar under each gap shows how the spacing went: green right, orange long, red an unwanted space inside a word or a missing one between words.")
-                    Text("An attempt ends when you pause for a word gap after sending it, so a stray extra character at the end counts as a mistake in that attempt rather than starting the next one. If you stop short, it ends after a longer pause.")
+                    Text("An attempt ends when you pause for a word gap after sending it, so a stray extra character at the end counts as a mistake in that attempt rather than starting the next one. If what you've sent doesn't match, it waits for a longer pause (about 12 units), so a character that breaks up doesn't end the attempt before you've finished.")
                     Text("Fumbled it? Send the error signal (eight dits) or \(Platform.isMac ? "press Esc" : "tap ↺"), and the attempt starts again. Six or more dits will do. It still works if you go straight into them from the character you fumbled, or if they break up into letters like S S I or H I E, as long as you don't pause for a word gap. A run of dits that the target actually asks for, like HIS or SHE, isn't treated as an error.")
                     Text("Get it right (long letter gaps are allowed) and a new one appears. Otherwise the marking stays up and the underline goes back to the first character: send it again whenever you're ready. Choose your callsign, random callsigns, words or QSO phrases from the menu; Next skips.")
                 }

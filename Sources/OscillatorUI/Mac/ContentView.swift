@@ -11,7 +11,7 @@ public struct ContentView: View {
     @State private var extraHeight: CGFloat = 0
 
     /// The smallest size the layout fits; the window starts at this size.
-    public static let minimumSize = CGSize(width: 560, height: 500)
+    public static let minimumSize = CGSize(width: 560, height: 520)
 
     public init() {}
 
@@ -21,7 +21,7 @@ public struct ContentView: View {
             Form {
                 if model.sendingMode == .free {
                     Section {
-                        CopyView(height: 196 + extraHeight, placeholder: "Send anything: you'll hear it and see it copied here.")
+                        CopyView(height: 216 + extraHeight, placeholder: "Send anything: you'll hear it and see it copied here.")
                     } header: {
                         copyHeader
                     }
