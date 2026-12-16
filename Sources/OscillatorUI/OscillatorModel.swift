@@ -6,6 +6,7 @@ import UIKit
 import Observation
 import OscillatorAudio
 import OscillatorCore
+import os
 
 /// What the timing strip draws. Kept apart from the main model because it changes every frame,
 /// so only the strip redraws that often.
@@ -53,6 +54,8 @@ public final class OscillatorModel {
     var mode: KeyerMode { didSet { save() } }
     var reversePaddles: Bool { didSet { save() } }
     var autospace: Bool { didSet { save() } }
+    /// How much spacing counts in Practice.
+    var spacingRule: SpacingRule { didSet { save() } }
     /// iOS: dit and dah pads on the screen, for when no paddle is plugged in.
     var showTouchPaddles: Bool { didSet { save() } }
     /// Mac: keep hearing the paddle when another app is in front.
@@ -109,16 +112,19 @@ public final class OscillatorModel {
     private(set) var target = PracticeTarget("")
     /// Characters sent so far in this attempt.
     private(set) var attemptSent: [DecodedCharacter] = []
+    /// How far `attemptSent` gets into the target, and what's right. Kept with the result until
+    /// the next attempt starts.
+    private(set) var progress: AttemptProgress?
     /// The finished attempt, shown until the next one starts.
     private(set) var result: AttemptResult?
-    /// What was copied in the finished attempt.
-    private(set) var resultText = ""
     /// This session's statistics (since the app opened, or since they were reset).
     private(set) var stats = PracticeStats()
     /// Correct attempts in a row.
     var streak: Int { stats.streak }
     /// True just after the attempt was restarted (error signal or Esc), until you send again.
     private(set) var restarted = false
+    /// Stopped part way through with everything right so far: carry on from the next character.
+    private(set) var isPaused = false
     /// Index into the decoder's characters where the current attempt starts.
     private var attemptStart = 0
     /// After a correct attempt, when to move on to a new target.
@@ -134,6 +140,7 @@ public final class OscillatorModel {
     }
 
     private let defaults = UserDefaults.standard
+    private static let log = Logger(subsystem: "radio.g3ajm.Oscillator", category: "practice")
     private let engine = OscillatorEngine()
     private let paddles = PaddleInput()
     private var decoder: Decoder
@@ -155,6 +162,7 @@ public final class OscillatorModel {
             "frequency": 600.0, "volume": 0.5, "wpm": 20.0, "farnsworth": false, "effectiveWPM": 10.0,
             "mode": KeyerMode.iambicB.rawValue, "reversePaddles": false,
             "autospace": false, "showTouchPaddles": true, "backgroundKeying": false, "myCallsign": "",
+            "spacingRule": SpacingRule.relaxed.rawValue,
             "practiceSource": PracticeSource.myCallsign.rawValue, "sendingMode": SendingMode.practice.rawValue,
         ])
         frequency = defaults.double(forKey: "frequency")
@@ -165,6 +173,7 @@ public final class OscillatorModel {
         mode = KeyerMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .iambicB
         reversePaddles = defaults.bool(forKey: "reversePaddles")
         autospace = defaults.bool(forKey: "autospace")
+        spacingRule = SpacingRule(rawValue: defaults.string(forKey: "spacingRule") ?? "") ?? .relaxed
         showTouchPaddles = defaults.bool(forKey: "showTouchPaddles")
         backgroundKeying = defaults.bool(forKey: "backgroundKeying")
         myCallsign = Self.cleanCallsign(defaults.string(forKey: "myCallsign") ?? "")
@@ -233,6 +242,7 @@ public final class OscillatorModel {
         strip.lastEnd = nil
         attemptStart = 0
         attemptSent = []
+        progress = nil
     }
 
     static func cleanCallsign(_ text: String) -> String {
@@ -251,10 +261,11 @@ public final class OscillatorModel {
     private func startAttempt(at index: Int? = nil) {
         attemptStart = index ?? decoder.characters.count
         attemptSent = []
+        progress = nil
         result = nil
-        resultText = ""
         advanceAt = nil
         restarted = false
+        isPaused = false
     }
 
     /// Throws away the attempt in progress (or a wrong result) and starts the same target again.
@@ -389,29 +400,33 @@ public final class OscillatorModel {
             // A new attempt clears the last result.
             if attemptSent.isEmpty && result != nil {
                 result = nil
-                resultText = ""
             }
             attemptSent = sent
+            isPaused = false
+            progress = AttemptProgress(target: target, sent: sent)
         }
-        // The attempt ends when you pause.
+        // The attempt ends when you pause, unless it's right so far: then it waits for the rest.
         guard !attemptSent.isEmpty, !keyDown, decoder.pending.isEmpty, let lastEnd = decoder.lastEnd else { return }
         let silence = Double(clock - lastEnd) / engine.sampleRate
-        if silence >= target.endPause(after: attemptSent, timing: timing) {
-            finishAttempt(attemptSent)
+        if let pause = target.endPause(after: attemptSent, timing: timing) {
+            if silence >= pause { finishAttempt(attemptSent) }
+        } else if !isPaused && silence >= PracticeTarget.longPause(timing) {
+            isPaused = true
         }
     }
 
     private func finishAttempt(_ sent: [DecodedCharacter]) {
-        let result = AttemptResult(target: target, sent: sent)
+        let result = AttemptResult(target: target, sent: sent, timing: timing, rule: spacingRule)
         self.result = result
-        resultText = sent.enumerated().map { i, c in
-            (i > 0 && (c.gapBefore ?? Decoder.longestMeasuredGap + 1) >= Decoder.wordGapUnits ? " " : "") + c.text
-        }.joined()
+        // Kept in the Mac's own log, for working out why an attempt was marked as it was.
+        let gaps = result.gapUnits.map { $0.map { String(format: "%.1f", $0) } ?? "-" }.joined(separator: " ")
+        Self.log.notice("\(self.speedLabel, privacy: .public) \(self.spacingRule.rawValue, privacy: .public) | \(self.target.text, privacy: .public) | \(result.copied(sent), privacy: .public) | \(result.isCorrect ? "correct" : "wrong", privacy: .public) | \(result.problems(in: self.target) ?? "", privacy: .public) | \(gaps, privacy: .public)")
         attemptStart += sent.count
         attemptSent = []
         stats.record(target: target, result: result, sent: sent, timing: timing, sampleRate: engine.sampleRate)
         if result.isCorrect {
-            advanceAt = Date().addingTimeInterval(1.5)
+            // Longer when there's something to read about the spacing.
+            advanceAt = Date().addingTimeInterval(result.spacingComment(in: target) == nil ? 1.5 : 3)
         }
     }
 
@@ -424,6 +439,7 @@ public final class OscillatorModel {
         defaults.set(mode.rawValue, forKey: "mode")
         defaults.set(reversePaddles, forKey: "reversePaddles")
         defaults.set(autospace, forKey: "autospace")
+        defaults.set(spacingRule.rawValue, forKey: "spacingRule")
         defaults.set(showTouchPaddles, forKey: "showTouchPaddles")
         defaults.set(backgroundKeying, forKey: "backgroundKeying")
         defaults.set(myCallsign, forKey: "myCallsign")

@@ -73,6 +73,17 @@ public struct SettingsView: View {
                 TextField("Your callsign", text: $model.myCallsign)
                     .textCase(.uppercase)
                     .autocorrectionDisabled()
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Spacing", selection: $model.spacingRule) {
+                        ForEach(SpacingRule.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(spacingDetail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        // Room for the longest, so the window doesn't jump as you switch.
+                        .lineLimit(2, reservesSpace: true)
+                }
             }
         }
         .formStyle(.grouped)
@@ -80,6 +91,16 @@ public struct SettingsView: View {
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         #endif
+    }
+}
+
+private extension SettingsView {
+    var spacingDetail: String {
+        switch model.spacingRule {
+        case .relaxed: "Only the characters have to be right. You're told about your spacing, but it never fails you."
+        case .standard: "Words have to be separated, with some give. Longer phrases can have a slip."
+        case .strict: "Every gap has to be right at the speed you've set."
+        }
     }
 }
 

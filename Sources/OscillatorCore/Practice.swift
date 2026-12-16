@@ -49,15 +49,34 @@ public struct PracticeTarget: Equatable, Sendable {
         tokens.map { ($0.startsWord ? " " : "") + $0.text }.joined()
     }
 
-    /// How long a silence, in seconds, means the operator has finished an attempt. Once every
-    /// character of the target has been sent it's a word gap, so a stray extra character still
-    /// counts against this attempt. Otherwise it's clearly longer than a word gap: a count of
-    /// characters says nothing, because one that breaks up (M as T T) makes extra ones, and a
-    /// word gap may be just that.
-    public func endPause(after sent: [DecodedCharacter], timing: MorseTiming) -> Double {
-        if sent.map(\.text) == tokens.map(\.text) { return Decoder.wordGapUnits * timing.spacingUnit }
-        return max(20 * timing.unit, 12 * timing.spacingUnit)
+    /// How long a silence, in seconds, means the operator has finished an attempt. Once the last
+    /// character has been sent correctly it's a word gap. If something went wrong it's clearly
+    /// longer than that, so a character that breaks up doesn't end things early. Nil when
+    /// everything is right so far: stopping to think is fine, and they carry on from there.
+    public func endPause(after sent: [DecodedCharacter], timing: MorseTiming) -> Double? {
+        let progress = AttemptProgress(target: self, sent: sent)
+        if progress.isComplete { return Decoder.wordGapUnits * timing.spacingUnit }
+        return progress.isRight ? nil : Self.longPause(timing)
     }
+
+    /// A silence that's clearly a stop rather than spacing.
+    public static func longPause(_ timing: MorseTiming) -> Double {
+        max(20 * timing.unit, 12 * timing.spacingUnit)
+    }
+}
+
+/// How much the spacing counts towards getting a target right.
+public enum SpacingRule: String, CaseIterable, Identifiable, Sendable {
+    /// Only the characters count. Spacing is scored and shown, but never fails an attempt.
+    case relaxed
+    /// Spaces have to be where they belong, with some give: a quick word gap passes if it stands
+    /// out, and a long phrase may have a slip.
+    case standard
+    /// Every gap has to copy as the right kind at the speed that's set.
+    case strict
+
+    public var id: String { rawValue }
+    public var label: String { rawValue.capitalized }
 }
 
 /// How an attempt at a target went, character by character and gap by gap.
@@ -76,8 +95,14 @@ public struct AttemptResult: Equatable, Sendable {
         case long
         /// A letter gap of 5 units or more: copies as a word space.
         case unwantedSpace
-        /// A word gap under 5 units: the words run together.
+        /// A word gap shorter than the Farnsworth speed asks for, but clearly longer than the
+        /// operator's letter gaps: a listener still hears a new word.
+        case quickWord
+        /// A word gap too close to the letter gaps: the words run together.
         case missingSpace
+        /// A word gap that drags, but isn't so long that the operator had clearly stopped. Worth
+        /// saying, never a mistake.
+        case longWord
     }
 
     /// One per target character.
@@ -89,6 +114,10 @@ public struct AttemptResult: Equatable, Sendable {
     public var gapUnits: [Double?]
     /// Characters copied that aren't in the target.
     public var extra: [String]
+    /// Indexes of the sent characters that a listener hears starting a new word.
+    public var wordStarts: Set<Int>
+    /// How much the spacing counts towards `isCorrect`.
+    public var rule: SpacingRule
 
     public var characterErrors: Int {
         characters.filter { $0 != .correct }.count + extra.count
@@ -97,72 +126,152 @@ public struct AttemptResult: Equatable, Sendable {
         gaps.filter { $0 == .unwantedSpace || $0 == .missingSpace }.count
     }
     public var longGaps: Int { gaps.filter { $0 == .long }.count }
-    /// Every character right and no unwanted or missing spaces (long letter gaps are allowed).
-    public var isCorrect: Bool { characterErrors == 0 && spacingErrors == 0 }
-
-    /// Judges one gap: `startsWord` says whether the target has a word space there.
-    public static func gapStatus(units: Double, startsWord: Bool) -> GapStatus {
-        let kind = CharacterGap.Kind(units: units)
-        if startsWord { return kind == .word ? .good : .missingSpace }
-        return kind == .letter ? .good : kind == .longLetter ? .long : .unwantedSpace
+    public var quickWordGaps: Int { gaps.filter { $0 == .quickWord }.count }
+    /// Every character right, and the spacing good enough for the rule. Standard allows one unwanted
+    /// or missing space for every 10 characters, or a long phrase would hardly ever pass.
+    public var isCorrect: Bool {
+        guard characterErrors == 0 else { return false }
+        switch rule {
+        case .relaxed: return true
+        case .standard: return spacingErrors <= characters.count / 10
+        case .strict: return spacingErrors == 0
+        }
     }
 
-    /// Lines what was sent up against the target (edit-distance alignment, so one missed or
-    /// extra character doesn't throw everything after it out) and judges each gap.
-    public init(target: PracticeTarget, sent: [DecodedCharacter]) {
-        let t = target.tokens.map(\.text)
-        let s = sent.map(\.text)
-        let n = t.count, m = s.count
+    /// What to watch when sending it again, in a few words: the one letter that
+    /// went wrong, or what to do about the spacing. Nil when there isn't one thing to say.
+    public func hint(for target: PracticeTarget) -> String? {
+        guard !isCorrect else { return nil }
+        let wrong = characters.indices.filter { characters[$0] != .correct }
+        if wrong.count == 1 { return "Watch the \(target.tokens[wrong[0]].text)" }
+        if wrong.count > 1 { return nil }
+        if !extra.isEmpty { return extra.count == 1 ? "One letter too many" : nil }
+        return spacingComment(in: target)
+    }
 
-        // Edit distance table.
-        var d = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
-        for i in 0...n { d[i][0] = i }
-        for j in 0...m { d[0][j] = j }
-        if n > 0 && m > 0 {
-            for i in 1...n {
-                for j in 1...m {
-                    let cost = t[i - 1] == s[j - 1] ? 0 : 1
-                    d[i][j] = min(d[i - 1][j - 1] + cost, d[i - 1][j] + 1, d[i][j - 1] + 1)
-                }
+    /// How good the spacing was, 0 to 1: each gap counts fully when it's the right kind, half when
+    /// it's a long letter gap or a quick word gap. Nil when there was no gap to judge.
+    public var spacingScore: Double? {
+        let judged = gaps.compactMap { $0 }
+        guard !judged.isEmpty else { return nil }
+        let marks = judged.reduce(0.0) { sum, gap in
+            switch gap {
+            case .good: sum + 1
+            case .long, .quickWord, .longWord: sum + 0.5
+            case .unwantedSpace, .missingSpace: sum
             }
         }
+        return marks / Double(judged.count)
+    }
 
-        // Walk back: which sent character (if any) each target character lines up with.
-        var matched = [Int?](repeating: nil, count: n)
-        var extra: [String] = []
-        var i = n, j = m
-        while i > 0 || j > 0 {
-            if i > 0 && j > 0 && d[i][j] == d[i - 1][j - 1] + (t[i - 1] == s[j - 1] ? 0 : 1) {
-                matched[i - 1] = j - 1
-                i -= 1; j -= 1
-            } else if i > 0 && d[i][j] == d[i - 1][j] + 1 {
-                i -= 1
-            } else {
-                extra.insert(s[j - 1], at: 0)
-                j -= 1
+    /// How many times the typical letter gap a word gap must be to stand out from it.
+    public static let wordGapRatio = 1.4
+
+    /// Word gaps longer than this many units drag.
+    public static let longestWordGap = 9.0
+
+    /// Judges the gap before each target character, given its length in spacing units.
+    ///
+    /// A word gap of 5 units is always good. With Farnsworth that can be several times a normal
+    /// word gap, so a shorter one passes as quick when it stands out from the letter gaps around
+    /// it (`wordGapRatio`) and is at least 5 dits long. The strict rule doesn't allow that.
+    public static func gapStatuses(units: [Double?], target: PracticeTarget, timing: MorseTiming,
+                                   rule: SpacingRule) -> [GapStatus?] {
+        let letterGaps = zip(units, target.tokens)
+            .compactMap { units, token in token.startsWord ? nil : units }
+            .filter { $0 < Decoder.wordGapUnits }
+            .sorted()
+        let middle = letterGaps.count / 2
+        let typical = letterGaps.isEmpty ? 0
+            : letterGaps.count % 2 == 1 ? letterGaps[middle] : (letterGaps[middle - 1] + letterGaps[middle]) / 2
+        let shortestWord = rule == .strict ? Decoder.wordGapUnits : max(Decoder.wordGapUnits * timing.unit / timing.spacingUnit,
+                               typical * wordGapRatio)
+        return zip(units, target.tokens).map { units, token in
+            guard let units else { return nil }
+            switch CharacterGap.Kind(units: units) {
+            case .word where !token.startsWord: return .unwantedSpace
+            case .word: return units > longestWordGap && units <= Decoder.longestMeasuredGap ? .longWord : .good
+            case _ where token.startsWord: return units >= shortestWord ? .quickWord : .missingSpace
+            case .longLetter: return .long
+            case .letter: return .good
             }
         }
+    }
 
+    /// Whether a gap is worth telling the operator about. (Near misses only count in the score.)
+    public static func isOff(_ gap: GapStatus?) -> Bool {
+        gap == .unwantedSpace || gap == .missingSpace || gap == .longWord
+    }
+
+    /// Where the spacing went wrong, in a few words: the place if it was one gap, otherwise the
+    /// kind. Nil if there's nothing worth saying.
+    public func spacingComment(in target: PracticeTarget) -> String? {
+        let off = gaps.indices.filter { Self.isOff(gaps[$0]) }
+        guard let k = off.first else { return nil }
+        if off.count == 1 {
+            // The word before the gap, or the part of it sent so far.
+            var first = k - 1
+            while first > 0 && !target.tokens[first].startsWord { first -= 1 }
+            let before = target.tokens[first..<k].map(\.text).joined()
+            switch gaps[k] {
+            case .missingSpace: return "Word gap too short after " + before
+            case .longWord: return "Word gap too long after " + before
+            default: return "Letter gap too long after " + before
+            }
+        }
+        let short = gaps.contains(.missingSpace), long = gaps.contains(.longWord)
+        let words = short && long ? "uneven" : short ? "short" : long ? "long" : nil
+        guard gaps.contains(.unwantedSpace) else {
+            return words == "uneven" ? "Word gaps uneven" : "Word gaps too " + (words ?? "")
+        }
+        return words.map { "Letter gaps long, word gaps \($0)" } ?? "Letter gaps too long"
+    }
+
+    /// What was copied, with the spaces a listener would hear.
+    public func copied(_ sent: [DecodedCharacter]) -> String {
+        sent.enumerated().map { i, c in (wordStarts.contains(i) ? " " : "") + c.text }.joined()
+    }
+
+    /// What went wrong in a few words, e.g. "Word gap too short after WX" or
+    /// "2 characters wrong, 3 gaps too long, 1 too short". Nil when nothing did; a correct attempt
+    /// can still have a spacing slip.
+    public func problems(in target: PracticeTarget) -> String? {
+        // When spacing doesn't count, a wrong attempt is about the characters alone.
+        let spacingErrors = rule == .relaxed && characterErrors > 0 ? 0 : spacingErrors
+        if characterErrors == 0 && spacingErrors == 0 { return nil }
+        if characterErrors == 0, spacingErrors == 1, !gaps.contains(.longWord) { return spacingComment(in: target) }
+        var parts: [String] = []
+        if characterErrors > 0 { parts.append("\(characterErrors) character\(characterErrors == 1 ? "" : "s") wrong") }
+        for (status, name) in [(GapStatus.unwantedSpace, "too long"), (.missingSpace, "too short")] where spacingErrors > 0 {
+            let n = gaps.filter { $0 == status }.count
+            guard n > 0 else { continue }
+            let saidGaps = parts.last?.contains("gap") == true
+            parts.append("\(n) " + (saidGaps ? "" : n == 1 ? "gap " : "gaps ") + name)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Lines what was sent up against the target and judges each character and gap.
+    public init(target: PracticeTarget, sent: [DecodedCharacter], timing: MorseTiming, rule: SpacingRule) {
+        self.rule = rule
+        let n = target.count
+        let alignment = Alignment(target: target, sent: sent)
+        let matched = alignment.match()
+        let used = Set(matched.compactMap { $0 })
+        extra = sent.indices.filter { !used.contains($0) }.map { sent[$0].text }
         characters = (0..<n).map { k in
             guard let j = matched[k] else { return .missing }
-            return s[j] == t[k] ? .correct : .wrong(s[j])
+            return sent[j].text == target.tokens[k].text ? .correct : .wrong(sent[j].text)
         }
-        var gaps: [GapStatus?] = []
-        var gapUnits: [Double?] = []
-        for k in 0..<n {
-            guard k > 0, let j = matched[k], let previous = matched[k - 1], j == previous + 1,
-                  let units = sent[j].gapBefore ?? (sent[j].start > sent[previous].end ? Decoder.longestMeasuredGap + 1 : nil)
-            else {
-                gaps.append(nil)
-                gapUnits.append(nil)
-                continue
-            }
-            gapUnits.append(units)
-            gaps.append(Self.gapStatus(units: units, startsWord: target.tokens[k].startsWord))
+        gapUnits = alignment.gapUnits(matched)
+        gaps = Self.gapStatuses(units: gapUnits, target: target, timing: timing, rule: rule)
+        // A gap with no length was a pause too long to measure.
+        wordStarts = Set(sent.indices.filter {
+            $0 > 0 && (sent[$0].gapBefore ?? .infinity) >= Decoder.wordGapUnits
+        })
+        for k in 0..<n where gaps[k] == .quickWord {
+            if let j = matched[k] { wordStarts.insert(j) }
         }
-        self.gaps = gaps
-        self.gapUnits = gapUnits
-        self.extra = extra
     }
 }
 
@@ -325,9 +434,14 @@ public enum ErrorSignal {
             }
             if dits >= minimumDits {
                 let run = sent[start...].map(\.text)
-                let expected = target.tokens.dropFirst(start).prefix(run.count)
-                let isTarget = expected.map(\.text).elementsEqual(run)
-                    && !expected.dropFirst().contains(where: \.startsWord)
+                // Where that could be in the target: straight after what was sent before it, or,
+                // if that went wrong, the same number of characters in.
+                let next = AttemptProgress(target: target, sent: Array(sent[..<start])).next
+                let isTarget = [next, start].compactMap { $0 }.contains { position in
+                    let expected = target.tokens.dropFirst(position).prefix(run.count)
+                    return expected.map(\.text).elementsEqual(run)
+                        && !expected.dropFirst().contains(where: \.startsWord)
+                }
                 if !isTarget { return Found(restartAt: last + 1, atEnd: true) }
             }
         }

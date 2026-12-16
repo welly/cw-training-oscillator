@@ -1,8 +1,9 @@
 import OscillatorCore
 import SwiftUI
 
-/// The target to send, marked up as you send it: each character green or red, and under each
-/// gap a bar for how the spacing went.
+/// The target to send. Each character turns green or red as it's sent, and a gap that was off is
+/// marked. One line below says what to do about it, and once it's all sent, how it went and what to
+/// do next.
 struct PracticeView: View {
     @Environment(OscillatorModel.self) private var model
 
@@ -20,199 +21,163 @@ struct PracticeView: View {
     }
 
     private var practice: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 10) {
             // Long QSO phrases step down in size to fit (on an iPhone especially).
             ViewThatFits(in: .horizontal) {
                 ForEach([28.0, 22, 18, 15], id: \.self) { size in
-                    TargetLine(target: model.target, characters: characterStatuses, gaps: gapStatuses,
-                               gapUnits: gapUnits, next: next,
-                               fontSize: size)
+                    TargetLine(target: model.target, looks: looks, gapsOff: gapsOff, current: current, fontSize: size)
                 }
             }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .frame(minHeight: 44)
-            // Always two lines tall, so the card doesn't change height as results come and go.
+            .frame(minHeight: 44)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(model.target.text)
+            // Always a line tall, so nothing moves as the message comes and goes.
             ZStack {
-                VStack(spacing: 2) {
-                    Text("X").font(.system(.callout, design: .monospaced).weight(.semibold))
-                    Text("X")
-                }
-                .hidden()
-                summary
+                Text("X").hidden()
+                message
             }
-            .font(.callout)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .font(.system(size: Platform.isMac ? 15 : 16))
+            .lineLimit(1)
         }
+        .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
     }
 
-    /// The character to send next, underlined. After a wrong attempt that's the first one again
-    /// straight away, with the marking still showing: you can send as soon as you like. After a
-    /// correct one a new target is on its way, so nothing is.
-    private var next: Int? {
-        guard let result = model.result else { return model.attemptSent.count }
-        return result.isCorrect ? nil : 0
+    private var looks: [TargetLine.Look] {
+        guard let marks = model.progress?.marks else { return model.target.tokens.map { _ in .toSend } }
+        // After a miss it's all to send again, from the start: only what went wrong stays marked.
+        let again = model.result.map { !$0.isCorrect } ?? false
+        return marks.map { $0.map { $0 ? (again ? .toSend : .right) : .wrong } ?? .toSend }
     }
 
-    // MARK: Statuses: the finished result, or a live position-by-position view while sending.
-
-    private var characterStatuses: [AttemptResult.CharacterStatus?] {
-        if let result = model.result { return result.characters }
-        let sent = model.attemptSent
-        return model.target.tokens.indices.map { k in
-            guard k < sent.count else { return nil }
-            return sent[k].text == model.target.tokens[k].text ? .correct : .wrong(sent[k].text)
-        }
-    }
-
-    private var gapUnits: [Double?] {
-        if let result = model.result { return result.gapUnits }
-        let sent = model.attemptSent
-        return model.target.tokens.indices.map { k in k > 0 && k < sent.count ? sent[k].gapBefore : nil }
-    }
-
-    private var gapStatuses: [AttemptResult.GapStatus?] {
+    /// How each gap sent so far went.
+    private var gaps: [AttemptResult.GapStatus?] {
         if let result = model.result { return result.gaps }
-        return zip(model.target.tokens, gapUnits).map { token, units in
-            units.map { AttemptResult.gapStatus(units: $0, startsWord: token.startsWord) }
+        guard let progress = model.progress else { return [] }
+        return AttemptResult.gapStatuses(units: progress.gapUnits, target: model.target, timing: model.timing,
+                                         rule: model.spacingRule)
+    }
+
+    /// The gaps to mark, as soon as the character after them is sent.
+    private var gapsOff: Set<Int> {
+        let gaps = gaps
+        return Set(gaps.indices.filter { AttemptResult.isOff(gaps[$0]) })
+    }
+
+    /// While sending: what to do about the last gap that was off in this word or just before it.
+    private var gapAdvice: String? {
+        let gaps = gaps
+        guard let last = gaps.lastIndex(where: { $0 != nil }) else { return nil }
+        let wordStart = model.target.tokens[...last].lastIndex(where: \.startsWord) ?? 0
+        switch gaps[wordStart...last].last(where: { AttemptResult.isOff($0) }) ?? nil {
+        case .unwantedSpace: return "Keep the letters closer together"
+        case .missingSpace: return "Leave a longer gap between words"
+        case .longWord: return "Leave a shorter gap between words"
+        default: return nil
         }
     }
 
-    @ViewBuilder private var summary: some View {
-        if let result = model.result {
-            if result.isCorrect {
-                HStack(spacing: 6) {
-                    Label("Correct", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    if result.longGaps > 0 {
-                        Text("· \(plural(result.longGaps, "long letter gap"))")
-                            .foregroundStyle(.orange)
-                    }
-                    if model.streak > 1 {
-                        Text("· \(model.streak) in a row")
-                            .foregroundStyle(.secondary)
-                    }
+    /// The character to send now. After a miss that's the first one again. After a correct attempt a new target is on its way, so nothing is.
+    private var current: Int? {
+        if let result = model.result { return result.isCorrect ? nil : 0 }
+        return model.progress.map(\.next) ?? 0
+    }
+
+    // MARK: The line below
+
+    @ViewBuilder private var message: some View {
+        if let result = model.result, result.isCorrect {
+            HStack(spacing: 8) {
+                Label("Correct", systemImage: "checkmark.circle.fill")
+                    .layoutPriority(1)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.green)
+                if let comment = result.spacingComment(in: model.target) {
+                    Text(comment)
+                        .foregroundStyle(.secondary)
+                } else if model.streak > 1 {
+                    Text("\(model.streak) in a row")
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                // Short, because the target's colours already show where each mistake is.
-                VStack(spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("Copied as")
-                            .foregroundStyle(.secondary)
-                        Text(model.resultText.isEmpty ? "nothing" : model.resultText)
-                            .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(problems(result))
-                            .foregroundStyle(.red)
-                        Text("· send it again")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
             }
-        } else if model.attemptSent.isEmpty && model.restarted {
-            Label("Starting again", systemImage: "arrow.counterclockwise")
+            .minimumScaleFactor(0.7)
+        } else if model.isPaused, let current {
+            Text("Carry on from the \(model.target.tokens[current].text)").fontWeight(.semibold)
+        } else if !model.attemptSent.isEmpty {
+            Text(gapAdvice ?? "")
                 .foregroundStyle(.secondary)
-        } else if model.attemptSent.isEmpty {
+        } else if model.restarted {
+            Text("Starting again")
+                .foregroundStyle(.secondary)
+        } else if let result = model.result {
+            // One note at most, however much went wrong: the marks already show where. Without room
+            // for both, the instruction matters more.
+            let instruction = Text("Send it again from the start").fontWeight(.semibold)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    instruction
+                    if let hint = result.hint(for: model.target) {
+                        Text(hint).foregroundStyle(.secondary)
+                    }
+                }
+                instruction
+            }
+        } else {
             Text("Send when you're ready")
                 .foregroundStyle(.secondary)
-        } else {
-            // Characters that broke up can take the count past the end.
-            Text("\(min(model.attemptSent.count, model.target.count)) of \(model.target.count)")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
         }
     }
-
-    /// "3 characters and 4 spaces wrong".
-    private func problems(_ result: AttemptResult) -> String {
-        var parts: [String] = []
-        if result.characterErrors > 0 { parts.append(plural(result.characterErrors, "character")) }
-        if result.spacingErrors > 0 { parts.append(plural(result.spacingErrors, "space")) }
-        return parts.joined(separator: " and ") + " wrong"
-    }
-
-    private func plural(_ n: Int, _ word: String) -> String { n == 1 ? "1 \(word)" : "\(n) \(word)s" }
 }
 
 private struct TargetLine: View {
+    enum Look {
+        case toSend, right, wrong
+    }
+
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     let target: PracticeTarget
-    let characters: [AttemptResult.CharacterStatus?]
-    let gaps: [AttemptResult.GapStatus?]
-    let gapUnits: [Double?]
-    /// The character to send next (underlined), or nil when a new target is on its way.
-    let next: Int?
+    let looks: [Look]
+    let gapsOff: Set<Int>
+    /// The character to send now. Those after it are grey.
+    let current: Int?
     var fontSize: CGFloat = 28
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
             ForEach(Array(target.tokens.enumerated()), id: \.offset) { k, token in
                 if k > 0 {
-                    GapMark(startsWord: token.startsWord, status: gaps[k], units: gapUnits[k], scale: fontSize / 28)
+                    GapMark(isOff: gapsOff.contains(k))
+                        .frame(width: (token.startsWord ? 24 : 10) * fontSize / 28)
                 }
-                VStack(spacing: 3) {
-                    Text(token.text)
-                        .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(colour(characters[k]))
-                    Rectangle()
-                        .fill(k == next ? Color.accentColor : .clear)
-                        .frame(height: 2)
-                }
-                .help(help(characters[k]))
+                Text(token.text)
+                    .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
+                    .strikethrough(withoutColour && looks[k] == .wrong)
+                    .foregroundStyle(colour(looks[k], isCurrent: k == current))
+                    .padding(.bottom, 5)
             }
         }
         .fixedSize()
-        .animation(.easeOut(duration: 0.15), value: characters)
     }
 
-    private func colour(_ status: AttemptResult.CharacterStatus?) -> Color {
-        switch status {
-        case nil: .primary
-        case .correct: .green
-        case .wrong, .missing: .red
-        }
-    }
-
-    private func help(_ status: AttemptResult.CharacterStatus?) -> String {
-        switch status {
-        case .wrong(let sent): "Copied as \(sent)"
-        case .missing: "Not sent"
-        default: ""
+    private func colour(_ look: Look, isCurrent: Bool) -> Color {
+        switch look {
+        case .toSend: isCurrent ? .primary : .secondary
+        case .right: .green
+        case .wrong: .red
         }
     }
 }
 
-/// The space between two target characters, with a bar underneath once it's been sent:
-/// green for the right kind of gap, orange for a long letter gap, red for an unwanted or
-/// missing word space.
+/// The space between two target characters, marked if it was off.
 private struct GapMark: View {
-    let startsWord: Bool
-    let status: AttemptResult.GapStatus?
-    let units: Double?
-    var scale: CGFloat = 1
+    let isOff: Bool
 
     var body: some View {
-        VStack(spacing: 3) {
-            Spacer(minLength: 0)
-            Capsule()
-                .fill(colour)
-                .frame(height: 4)
-                .padding(.horizontal, 2)
-                .padding(.bottom, 2)
-        }
-        .frame(width: (startsWord ? 24 : 10) * scale)
-        .help(units.map { String(format: "%.1f units", $0) } ?? "")
-    }
-
-    private var colour: Color {
-        switch status {
-        case nil: .clear
-        case .good: .green.opacity(0.7)
-        case .long: .orange
-        case .unwantedSpace, .missingSpace: .red
-        }
+        Capsule()
+            .fill(isOff ? Color.orange : .clear)
+            .frame(height: 4)
+            .padding(.horizontal, 2)
+            .padding(.bottom, 2)
     }
 }
 

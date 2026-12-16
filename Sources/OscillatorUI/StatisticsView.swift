@@ -46,6 +46,7 @@ public struct StatisticsView: View {
             }
 
             Section("Spacing") {
+                LabeledContent("Spacing score") { Text(stats.averageSpacingScore.map { "\(percent($0)) average" } ?? "–") }
                 LabeledContent("Letter gaps") {
                     if let average = stats.averageLetterGap {
                         Text(String(format: "%.1f average", average)
@@ -59,6 +60,7 @@ public struct StatisticsView: View {
                 LabeledContent("Word gaps") {
                     Text(stats.averageWordGap.map { String(format: "%.1f average", $0) } ?? "–")
                 }
+                LabeledContent("Quick word gaps") { Text(count(stats.quickWordGaps, of: stats.wordGaps.count)) }
                 LabeledContent("Missing spaces") { Text(count(stats.missingSpaces, of: stats.wordGaps.count)) }
             }
 

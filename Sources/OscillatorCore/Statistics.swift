@@ -31,6 +31,9 @@ public struct PracticeStats: Equatable, Sendable {
     public private(set) var longLetterGaps = 0
     public private(set) var unwantedSpaces = 0
     public private(set) var missingSpaces = 0
+    public private(set) var quickWordGaps = 0
+    /// Each attempt's spacing score, 0 to 1.
+    public private(set) var spacingScores: [Double] = []
     /// Target characters sent wrongly or missed, and how often.
     public private(set) var missed: [String: Int] = [:]
     public private(set) var history: [Attempt] = []
@@ -42,6 +45,7 @@ public struct PracticeStats: Equatable, Sendable {
         characters == 0 ? nil : Double(characters - characterErrors) / Double(characters)
     }
     public var averageLetterGap: Double? { Self.mean(letterGaps) }
+    public var averageSpacingScore: Double? { Self.mean(spacingScores) }
     /// Standard deviation of the letter gaps: how consistent your spacing is.
     public var letterGapSpread: Double? { Self.standardDeviation(letterGaps) }
     public var averageWordGap: Double? { Self.mean(wordGaps) }
@@ -72,6 +76,7 @@ public struct PracticeStats: Equatable, Sendable {
         } else {
             streak = 0
         }
+        if let score = result.spacingScore { spacingScores.append(score) }
         characters += target.count
         characterErrors += result.characters.filter { $0 != .correct }.count
         extraCharacters += result.extra.count
@@ -85,6 +90,7 @@ public struct PracticeStats: Equatable, Sendable {
             if token.startsWord {
                 wordGaps.append(units)
                 if status == .missingSpace { missingSpaces += 1 }
+                if status == .quickWord { quickWordGaps += 1 }
             } else {
                 letterGaps.append(units)
                 attemptLetterGaps.append(units)
@@ -95,25 +101,29 @@ public struct PracticeStats: Equatable, Sendable {
 
         history.append(Attempt(correct: result.isCorrect,
                                averageLetterGap: Self.mean(attemptLetterGaps),
-                               effectiveWPM: Self.effectiveWPM(sent: sent, timing: timing, sampleRate: sampleRate),
+                               effectiveWPM: Self.effectiveWPM(sent: sent, wordStarts: result.wordStarts, timing: timing, sampleRate: sampleRate),
                                timing: timing))
     }
 
     /// The speed your sending works out at: the character speed, scaled by how long the
     /// characters and gaps you sent would take with standard spacing against how long they
     /// actually took. The keyer times the characters, so the difference is all in your spacing.
-    public static func effectiveWPM(sent: [DecodedCharacter], timing: MorseTiming, sampleRate: Double) -> Double? {
+    /// `wordStarts` are the sent characters that begin a new word.
+    public static func effectiveWPM(sent: [DecodedCharacter], wordStarts: Set<Int>, timing: MorseTiming,
+                                    sampleRate: Double) -> Double? {
         guard sent.count >= 2, let first = sent.first, let last = sent.last else { return nil }
-        var units = 0.0
+        var units = 0.0, paused = 0
         for (i, character) in sent.enumerated() {
             guard !character.code.isEmpty else { return nil }
             units += character.code.reduce(0.0) { $0 + ($1 == "-" ? 3 : 1) } + Double(character.code.count - 1)
-            if i > 0 {
-                let gap = character.gapBefore ?? Decoder.longestMeasuredGap + 1
-                units += gap >= Decoder.wordGapUnits ? 7 : 3
+            if i > 0 && character.gapBefore == nil {
+                // Stopped to think: not part of the sending.
+                paused += character.start - sent[i - 1].end
+            } else if i > 0 {
+                units += wordStarts.contains(i) ? 7 : 3
             }
         }
-        let actual = Double(last.end - first.start) / sampleRate
+        let actual = Double(last.end - first.start - paused) / sampleRate
         guard actual > 0 else { return nil }
         return timing.wpm * units * timing.unit / actual
     }

@@ -52,10 +52,24 @@ public struct HelpView: View {
                     Text("The switch at the top of the \(Platform.isMac ? "window" : "screen"). Free is a plain practice oscillator: send anything, hear it, and see it copied with the timing strip. Practice gives you targets to send and judges them.")
                 }
                 topic("Send this") {
-                    Text("Send the target with the paddle. Characters turn green or red as you go, and the bar under each gap shows how the spacing went: green right, orange long, red an unwanted space inside a word or a missing one between words.")
-                    Text("An attempt ends when you pause for a word gap after sending it, so a stray extra character at the end counts as a mistake in that attempt rather than starting the next one. If what you've sent doesn't match, it waits for a longer pause (about 12 units), so a character that breaks up doesn't end the attempt before you've finished.")
+                    Text("The character to send now stands out, with those to come in grey. Each turns green or red as you send it. If one goes wrong, carry on to the end. When they're all right, a new one appears.")
+                    Text("Otherwise the letters you missed stay red: send the whole thing again from the start when you're ready, or press Next to skip it. When only one letter went wrong, you're told which. Copy shows what was heard.")
+                    Text("The app checks what you've sent after a word gap once you get the last character right, or after a longer pause (about 12 units) if something went wrong, so a character that breaks up doesn't cut you off. If it's all right so far, stop to think for as long as you like, then carry on from the next letter.")
                     Text("Fumbled it? Send the error signal (eight dits) or \(Platform.isMac ? "press Esc" : "tap ↺"), and the attempt starts again. Six or more dits will do. It still works if you go straight into them from the character you fumbled, or if they break up into letters like S S I or H I E, as long as you don't pause for a word gap. A run of dits that the target actually asks for, like HIS or SHE, isn't treated as an error.")
-                    Text("Get it right (long letter gaps are allowed) and a new one appears. Otherwise the marking stays up and the underline goes back to the first character: send it again whenever you're ready. Choose your callsign, random callsigns, words or QSO phrases from the menu; Next skips.")
+                    Text("Choose your callsign, random callsigns, words or QSO phrases from the menu; Next skips to a new one.")
+                }
+                topic("How much spacing counts") {
+                    Text("Choose in Settings, under Practice:")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("**Relaxed**: only the characters have to be right. Start here, and get used to finishing whole phrases.")
+                        Text("**Standard**: words have to be separated, with some give. With Farnsworth on, a word gap passes as quick if it's clearly longer than your letter gaps (about 1.4 times) and at least 5 dits. One marked gap is allowed for every 10 characters.")
+                        Text("**Strict**: every gap has to be the right kind at the speed you've set. Long letter gaps still pass.")
+                    }
+                    Text("Whichever you choose, an orange mark shows a gap that was off as soon as you've sent the next letter, with a reminder of what to change. Between letters it was too long; between words it was too short or too long. Once you've sent it all, the line below sums up the spacing.")
+                    Text("A word gap is too long over 9 units. That's only advice and never fails you, and if you stop for much longer it counts as a pause and isn't marked.")
+                    Text("Statistics keeps a spacing score, whichever you choose. Each gap counts fully if it's right and half if it's a long letter gap or a quick or long word gap. An unwanted or missing space counts for nothing.")
+                    Text("The timing strip and Copy go by length alone, so they can run words together even when the attempt is marked correct.")
+                        .foregroundStyle(.secondary)
                 }
                 topic("Statistics") {
                     Text("The chart button\(Platform.isMac ? " (⌘I)" : "") shows how the session is going: how many attempts were right, your average letter and word gaps and how consistent they are, the characters you miss most, and your speed.")

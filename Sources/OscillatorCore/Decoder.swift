@@ -33,7 +33,7 @@ public struct DecodedCharacter: Equatable, Sendable {
     public var start: Int
     public var end: Int
     /// Silence before it in spacing units, or nil for the first character (or after a pause of over
-    /// 10 units, which is a break rather than spacing).
+    /// 12 units, which is a break rather than spacing).
     public var gapBefore: Double?
 
     public init(text: String, code: String = "", start: Int, end: Int, gapBefore: Double?) {
@@ -61,7 +61,7 @@ public struct Decoder: Sendable {
     public private(set) var pending = ""
     /// Every character decoded since the last clear, in order.
     public private(set) var characters: [DecodedCharacter] = []
-    /// The most recent gap between two characters (pauses over 10 units aren't counted).
+    /// The most recent gap between two characters (pauses over 12 units aren't counted).
     public private(set) var lastGap: CharacterGap?
     /// End of the last mark, in samples.
     public private(set) var lastEnd: Int?
@@ -76,7 +76,7 @@ public struct Decoder: Sendable {
     /// Letter gaps of this many units or more are flagged as long.
     public static let longLetterGapUnits = 4.0
     /// Pauses longer than this are breaks, not spacing.
-    public static let longestMeasuredGap = 10.0
+    public static let longestMeasuredGap = 12.0
 
     public init(sampleRate: Double, timing: MorseTiming) {
         self.sampleRate = sampleRate
